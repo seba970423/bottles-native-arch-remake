@@ -63,7 +63,7 @@ def make_executor(root, environment):
     )]
     dxvk_namespace = {"UmuGame": models.UmuGame, "Paths": SimpleNamespace(dxvk=root / "dxvk")}
     exec(compile(dxvk_tree, "dxvk_override.py", "exec"), dxvk_namespace)
-    for key in ("configure_dxvk_environment", "UmuDxvkOverrideError"):
+    for key in ("UmuDxvkOverride", "configure_dxvk_environment", "UmuDxvkOverrideError"):
         namespace[key] = dxvk_namespace[key]
     exec(compile(module, "executor.py", "exec"), namespace)
     return namespace["UmuExecutor"](
@@ -285,7 +285,10 @@ class DisplayBackendTests(unittest.TestCase):
                 executor = self.executor(self.environment)
                 with contextlib.redirect_stderr(io.StringIO()):
                     command = executor.prepare(game)
-                self.assertEqual(command.argv, (str(self.root / "umu-run"), str(game.executable)))
+                if command.argv[:2] == (shutil.which("mangohud", path=self.environment.get("PATH")), "--dlsym"):
+                    self.assertEqual(command.argv[2:], (str(self.root / "umu-run"), str(game.executable)))
+                else:
+                    self.assertEqual(command.argv, (str(self.root / "umu-run"), str(game.executable)))
                 if mode == "proton":
                     self.assertNotIn("WINE_GRAPHICS_DRIVER", command.env)
                 else:
@@ -598,6 +601,312 @@ class GamescopeTests(unittest.TestCase):
         self.assertEqual(observed["driver"], "x11")
         self.assertEqual(observed["custom"], "keep")
         self.assertIsNone(json.loads(scope_log.read_text())["overlay"])
+
+
+def load_dxvk_module(root):
+    dxvk_tree = ast.parse((SOURCE_ROOT / "bottles/backend/umu/dxvk_override.py").read_text())
+    dxvk_tree.body = [node for node in dxvk_tree.body if not (
+        isinstance(node, ast.ImportFrom) and (node.module or "").startswith("bottles.")
+    )]
+    dxvk_namespace = {"UmuGame": models.UmuGame, "Paths": SimpleNamespace(dxvk=root / "dxvk")}
+    exec(compile(dxvk_tree, "dxvk_override.py", "exec"), dxvk_namespace)
+    return dxvk_namespace
+
+
+def load_pipewire_kdl_helper():
+    script_path = Path(__file__).resolve().parent / "system76-pipewire-workaround.sh"
+    source = script_path.read_text(encoding="utf-8")
+    marker = "python3 - \"$1\" \"$2\" <<'PY'\n"
+    start = source.index(marker) + len(marker)
+    end = source.index("\nPY\n", start)
+    namespace = {}
+    exec(compile(source[start:end], str(script_path), "exec"), namespace)
+    return namespace
+
+
+class DxvkAndMetadataSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.dxvk = load_dxvk_module(self.root)
+        self.dlls = self.dxvk["DXVK_DLLS"]
+        for architecture in ("x64", "x32"):
+            component = self.root / "dxvk/custom" / architecture
+            component.mkdir(parents=True)
+            for dll in self.dlls:
+                (component / dll).write_bytes(b"custom DXVK")
+        self.prefix = self.root / "data/prefixes/game"
+        self.system32 = self.prefix / "drive_c/windows/system32"
+        self.system32.mkdir(parents=True)
+        self.original_file = self.system32 / "d3d11.dll"
+        self.original_file.write_bytes(b"bundled Proton DLL")
+        self.external_target = self.root / "proton-d3d9.dll"
+        self.external_target.write_bytes(b"proton symlink target")
+        self.original_link = self.system32 / "d3d9.dll"
+        self.original_link.symlink_to(self.external_target)
+        self.environment = {"DISPLAY": ":0", "PATH": os.environ.get("PATH", "")}
+
+    def game(self, **extra):
+        return models.UmuGame(
+            id=uuid4(), name="Test", executable=self.root / "game.exe",
+            prefix=models.UmuPrefix(path="prefixes/game"), proton="UMU-Proton",
+            extra={"performance_backend": "none", **extra},
+        )
+
+    def test_repeated_dxvk_apply_and_restore_clean_up_backup_files(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        for _ in range(3):
+            override.apply("custom")
+            self.assertEqual(self.original_file.read_bytes(), b"custom DXVK")
+            backups = list(override.state.glob("*.dll"))
+            self.assertEqual(len(backups), 1)
+        self.assertTrue(override.restore())
+        self.assertFalse(override.manifest.exists())
+        self.assertEqual(list(override.state.glob("*.dll")), [])
+        self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+        self.assertTrue(self.original_link.is_symlink())
+        self.assertEqual(os.readlink(self.original_link), str(self.external_target))
+        self.assertFalse((self.system32 / "dxgi.dll").exists())
+
+    def test_apply_failure_before_manifest_cleans_up_partial_backups(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        second = self.system32 / "d3d10core.dll"
+        second.write_bytes(b"second bundled DLL")
+        real_copy2 = shutil.copy2
+        calls = 0
+
+        def fail_second(src, dst, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                Path(dst).write_bytes(b"partial")
+                raise OSError("disk full")
+            return real_copy2(src, dst, *args, **kwargs)
+
+        with patch.object(shutil, "copy2", side_effect=fail_second):
+            with self.assertRaises(self.dxvk["UmuDxvkOverrideError"]):
+                override.apply("custom")
+        self.assertFalse(override.manifest.exists())
+        self.assertEqual(list(override.state.glob("*.dll")), [])
+        self.assertEqual(list(override.state.glob("manifest-*.tmp")), [])
+        self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+
+    def test_apply_failure_after_manifest_rolls_back_and_cleans_backups(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        real_copy = override._atomic_copy
+        calls = 0
+
+        def fail_mid_apply(src, dst):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise OSError("write failed")
+            return real_copy(src, dst)
+
+        with patch.object(override, "_atomic_copy", side_effect=fail_mid_apply):
+            with self.assertRaises(self.dxvk["UmuDxvkOverrideError"]):
+                override.apply("custom")
+        self.assertFalse(override.manifest.exists())
+        self.assertEqual(list(override.state.glob("*.dll")), [])
+        self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+        self.assertTrue(self.original_link.is_symlink())
+
+    def test_restore_rejects_traversal_and_symlink_escapes_without_partial_mutation(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        override.state.mkdir(parents=True, exist_ok=True)
+        outside = self.root / "outside.dll"
+        outside.write_bytes(b"keep me")
+        escaped_parent = self.prefix / "linked_parent"
+        escaped_parent.symlink_to(self.root)
+        backup_link = override.state / "evil.dll"
+        backup_link.symlink_to(outside)
+        valid_entry = {"target": "drive_c/windows/system32/d3d11.dll", "kind": "missing"}
+        bad_entries = (
+            {"target": "../outside.dll", "kind": "missing"},
+            {"target": str(outside), "kind": "missing"},
+            {"target": "drive_c/../outside.dll", "kind": "missing"},
+            {"target": "linked_parent/outside.dll", "kind": "missing"},
+            {"target": "drive_c/windows/system32/dxgi.dll", "kind": "file", "backup": "../outside.dll"},
+            {"target": "drive_c/windows/system32/dxgi.dll", "kind": "file", "backup": "evil.dll"},
+        )
+        for bad in bad_entries:
+            with self.subTest(bad=bad):
+                override.manifest.write_text(
+                    json.dumps({"version": "custom", "files": [valid_entry, bad]}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(self.dxvk["UmuDxvkOverrideError"]):
+                    override.restore()
+                self.assertEqual(outside.read_bytes(), b"keep me")
+                self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+                self.assertTrue(override.manifest.exists())
+
+    def test_malformed_sync_backend_does_not_crash_launch(self):
+        for bad in ([], {}, 123, None, "invalid"):
+            with self.subTest(sync_backend=bad):
+                executor = make_executor(self.root, self.environment)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    command = executor.prepare(self.game(sync_backend=bad))
+                for key in ("PROTON_USE_NTSYNC", "PROTON_NO_NTSYNC", "PROTON_NO_FSYNC", "PROTON_NO_ESYNC"):
+                    self.assertNotIn(key, command.env)
+
+    def test_malformed_dxvk_override_does_not_crash_or_prepare_prefix(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        for bad in (123, [], {}, None):
+            with self.subTest(dxvk_override=bad):
+                with self.assertRaises(self.dxvk["UmuDxvkOverrideError"]):
+                    override.apply(bad)
+                override.apply("custom")
+                self.assertEqual(self.original_file.read_bytes(), b"custom DXVK")
+                executor = make_executor(self.root, self.environment)
+                output = io.StringIO()
+                with patch.object(executor, "prepare_prefix") as prep:
+                    with contextlib.redirect_stderr(output):
+                        command = executor.prepare(self.game(dxvk_override=bad))
+                    prep.assert_not_called()
+                self.assertIn("invalid DXVK override", output.getvalue())
+                self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+                self.assertNotIn("WINEDLLOVERRIDES", command.env)
+
+    def test_failed_prepare_prefix_logs_stderr_and_restores_previous_dxvk(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        override.apply("custom")
+        self.assertEqual(self.original_file.read_bytes(), b"custom DXVK")
+        executor = make_executor(self.root, self.environment)
+        failed = subprocess.CompletedProcess(args=(), returncode=1, stdout="", stderr="prefix boom\n")
+        output = io.StringIO()
+        with patch.object(subprocess, "run", return_value=failed):
+            with contextlib.redirect_stderr(output):
+                executor.prepare(self.game(dxvk_override="custom"))
+        self.assertIn("prefix boom", output.getvalue())
+        self.assertIn("bundled Proton DXVK", output.getvalue())
+        self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+        self.assertEqual(list(override.state.glob("*.dll")), [])
+
+    def test_incomplete_custom_dxvk_restores_previous_dxvk(self):
+        override = self.dxvk["UmuDxvkOverride"](self.prefix)
+        override.apply("custom")
+        self.assertEqual(self.original_file.read_bytes(), b"custom DXVK")
+        executor = make_executor(self.root, self.environment)
+        ok = subprocess.CompletedProcess(args=(), returncode=0, stdout="", stderr="")
+        output = io.StringIO()
+        with patch.object(subprocess, "run", return_value=ok):
+            with contextlib.redirect_stderr(output):
+                executor.prepare(self.game(dxvk_override="missing-dxvk"))
+        self.assertIn("incomplete", output.getvalue())
+        self.assertEqual(self.original_file.read_bytes(), b"bundled Proton DLL")
+        self.assertEqual(list(override.state.glob("*.dll")), [])
+
+    def test_restore_failure_reports_honest_message(self):
+        executor = make_executor(self.root, self.environment)
+        failed = subprocess.CompletedProcess(args=(), returncode=1, stdout="", stderr="boom")
+        output = io.StringIO()
+        with patch.object(subprocess, "run", return_value=failed), \
+             patch.object(
+                 executor.prepare.__globals__["UmuDxvkOverride"],
+                 "restore",
+                 side_effect=executor.prepare.__globals__["UmuDxvkOverrideError"]("ro fs"),
+             ):
+            with contextlib.redirect_stderr(output):
+                executor.prepare(self.game(dxvk_override="custom"))
+        self.assertIn("could not restore the previous DXVK override", output.getvalue())
+        self.assertNotIn("launching with the bundled Proton DXVK", output.getvalue())
+
+    def test_gamescope_options_log_includes_mangoapp_and_manual_wined3d_dlsym(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        for name in ("gamescope", "mangoapp", "mangohud"):
+            tool = bindir / name
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+        env = {"DISPLAY": ":0", "PATH": str(bindir), "MANGOHUD": "1"}
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            make_executor(self.root, env).prepare(self.game(gamescope={"enabled": True}))
+        self.assertIn("Gamescope options:", output.getvalue())
+        self.assertIn("--mangoapp", output.getvalue())
+
+        wined3d_env = {**env, "PROTON_USE_WINED3D": "1"}
+        with contextlib.redirect_stderr(io.StringIO()):
+            command = make_executor(self.root, wined3d_env).prepare(self.game(dxvk_override="proton"))
+        self.assertEqual(command.argv[:2], (str(bindir / "mangohud"), "--dlsym"))
+        self.assertNotIn("MANGOHUD", command.env)
+
+
+class System76PipewireWorkaroundTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.helper = load_pipewire_kdl_helper()
+
+    def test_removes_multiline_pipewire_block_with_nested_braces_and_strings(self):
+        config = (
+            'version "2.0"\n'
+            "pipewire {\n"
+            '    note "}"\n'
+            "    // }\n"
+            "    nested {\n"
+            "        enable true\n"
+            "    }\n"
+            "}\n"
+            "autogroup-enabled true\n"
+        )
+        updated, count = self.helper["remove_pipewire_nodes"](config)
+        self.assertEqual(count, 1)
+        self.assertEqual(updated, 'version "2.0"\nautogroup-enabled true\n')
+
+    def test_preserves_static_sound_server_assignment_and_removes_monitor(self):
+        config = (
+            "process-scheduler enable=true {\n"
+            "    refresh-rate 60\n"
+            "    execsnoop true\n"
+            "    assignments {\n"
+            "        sound-server sched=(fifo)60 nice=-15 io=(realtime)0 {\n"
+            "            pipewire sched=(fifo)88 pipewire-pulse jackd\n"
+            "        }\n"
+            "        pipewire nice=-6 io=(best-effort)0\n"
+            "    }\n"
+            "}\n"
+        )
+        updated, count = self.helper["remove_pipewire_nodes"](config)
+        self.assertEqual(count, 1)
+        self.assertIn("pipewire sched=(fifo)88 pipewire-pulse jackd", updated)
+        self.assertNotIn("pipewire nice=-6", updated)
+        self.assertEqual(self.helper["_find_pipewire_spans"](updated), [])
+
+    def test_ignores_comments_raw_strings_slashdash_and_similar_names(self):
+        config = (
+            "// pipewire {\n"
+            "/* outer /* pipewire { a 1 } */ still comment */\n"
+            "/- pipewire {\n"
+            "    enable true\n"
+            "}\n"
+            'match name="pipewire"\n'
+            'raw r#"pipewire {}"#\n'
+            "pipewire-pulse {\n"
+            "    enable true\n"
+            "}\n"
+        )
+        updated, count = self.helper["remove_pipewire_nodes"](config)
+        self.assertEqual(count, 0)
+        self.assertEqual(updated, config)
+
+    def test_inline_semicolon_node_preserves_sibling(self):
+        config = "pipewire nice=-6; recording nice=-9\n"
+        updated, count = self.helper["remove_pipewire_nodes"](config)
+        self.assertEqual(count, 1)
+        self.assertIn("recording nice=-9", updated)
+        self.assertNotIn("pipewire", updated)
+
+    def test_unbalanced_brace_refuses_to_modify_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.kdl"
+            original = "pipewire {\n    enable true\n"
+            path.write_text(original, encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = self.helper["main"](["helper", "disable", str(path)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

@@ -24,8 +24,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp -- "${package}" "${stage}/package.pkg.tar.zst"
-sha256sum "${stage}/package.pkg.tar.zst" | cut -d ' ' -f 1 > "${stage}/sha256"
+package_filename=package.pkg.tar.zst
+case ${package##*/} in
+  *.pkg.tar.*) package_filename="package.pkg.tar.${package##*.pkg.tar.}" ;;
+esac
+
+cp -- "${package}" "${stage}/${package_filename}"
+sha256sum "${stage}/${package_filename}" | cut -d ' ' -f 1 > "${stage}/sha256"
+printf '%s\n' "${package_filename}" > "${stage}/filename"
 printf '%s\n' "${version}" > "${stage}/version"
 
 if [[ -d ${known_good} ]]; then

@@ -4,17 +4,7 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 update=true
 state_root=${XDG_STATE_HOME:-"${HOME}/.local/state"}/bottles-native-arch
-pkgbuild_backup=$(mktemp)
-cp -- "${repo_root}/PKGBUILD" "${pkgbuild_backup}"
 keep_pkgbuild=false
-
-cleanup() {
-  if ! ${keep_pkgbuild}; then
-    cp -- "${pkgbuild_backup}" "${repo_root}/PKGBUILD"
-  fi
-  rm -f -- "${pkgbuild_backup}"
-}
-trap cleanup EXIT
 
 if [[ ${1:-} == '--no-update' ]]; then
   update=false
@@ -32,6 +22,20 @@ if [[ ! -r /etc/arch-release ]] || ! command -v makepkg >/dev/null 2>&1; then
   printf '%s\n' 'This installer requires Arch Linux or an Arch-based distribution with makepkg.' >&2
   exit 1
 fi
+
+pkgbuild_backup=$(mktemp)
+srcinfo_backup=$(mktemp)
+cp -- "${repo_root}/PKGBUILD" "${pkgbuild_backup}"
+cp -- "${repo_root}/.SRCINFO" "${srcinfo_backup}"
+
+cleanup() {
+  if ! ${keep_pkgbuild}; then
+    cp -- "${pkgbuild_backup}" "${repo_root}/PKGBUILD"
+    cp -- "${srcinfo_backup}" "${repo_root}/.SRCINFO"
+  fi
+  rm -f -- "${pkgbuild_backup}" "${srcinfo_backup}"
+}
+trap cleanup EXIT
 
 if ${update}; then
   "${repo_root}/update.sh"
@@ -59,7 +63,7 @@ if (( ${#package_files[@]} != 1 )) || [[ ! -f ${package_files[0]} ]]; then
 fi
 candidate=${package_files[0]}
 
-sudo pacman -U --needed "${candidate}"
+sudo pacman -U "${candidate}"
 
 installed_version=$(pacman -Q bottles-native-arch 2>/dev/null | awk '{print $2}')
 if [[ ${installed_version} != "${expected_version}" ]]; then
@@ -72,9 +76,10 @@ printf 'Verified installed package: bottles-native-arch %s\n' "${installed_versi
 printf '\n%s\n' 'Candidate installed. Close Bottles before answering the validation question.'
 read -r -p 'Launch Bottles now for testing? [Y/n] ' launch_reply
 if [[ -z ${launch_reply} || ${launch_reply} == [Yy] || ${launch_reply} == [Yy][Ee][Ss] ]]; then
-  bottles >/tmp/bottles-native-arch-validation.log 2>&1 &
+  validation_log=$(mktemp /tmp/bottles-native-arch-validation.XXXXXX.log)
+  bottles >"${validation_log}" 2>&1 &
   disown || true
-  printf '%s\n' 'Bottles launched. Test the window, then close it before continuing here.'
+  printf 'Bottles launched (log: %s). Test the window, then close it before continuing here.\n' "${validation_log}"
 fi
 
 read -r -p 'Did this Bottles version launch and work correctly? [y/N] ' good_reply

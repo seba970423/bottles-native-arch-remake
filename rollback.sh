@@ -16,7 +16,11 @@ done
 
 state_root=${XDG_STATE_HOME:-"${HOME}/.local/state"}/bottles-native-arch
 checkpoint="${state_root}/${generation}"
-package="${checkpoint}/package.pkg.tar.zst"
+package_filename=package.pkg.tar.zst
+if [[ -f ${checkpoint}/filename ]]; then
+  package_filename=$(<"${checkpoint}/filename")
+fi
+package="${checkpoint}/${package_filename}"
 
 if [[ ! -f ${package} || ! -f ${checkpoint}/sha256 || ! -f ${checkpoint}/version ]]; then
   printf 'No complete %s checkpoint is available.\n' "${generation}" >&2
