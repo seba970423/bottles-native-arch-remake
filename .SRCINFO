@@ -1,7 +1,7 @@
 pkgbase = bottles-native-arch
 	pkgdesc = Latest upstream Bottles, packaged natively for Arch Linux
-	pkgver = 67.4
-	pkgrel = 18
+	pkgver = 67.12
+	pkgrel = 1
 	epoch = 2
 	url = https://github.com/bottlesdevs/Bottles
 	arch = any
@@ -50,15 +50,15 @@ pkgbase = bottles-native-arch
 	optdepends = vulkan-tools: vkcube test and Vulkan information
 	optdepends = xorg-xdpyinfo: display information detection
 	optdepends = xterm: fallback terminal for Run executable in terminal
-	provides = bottles=67.4
+	provides = bottles=67.12
 	conflicts = bottles
-	source = Bottles-67.4.tar.gz::https://github.com/bottlesdevs/Bottles/archive/refs/tags/67.4.tar.gz
+	source = Bottles-67.12.tar.gz::https://github.com/bottlesdevs/Bottles/archive/refs/tags/67.12.tar.gz
 	source = native-arch.patch
 	source = verify-source.sh
 	source = test-display-backend.py
 	source = system76-pipewire-workaround.sh
-	sha256sums = eb417e37851921565664c9dbe2713f94e643f0963d3c6c89afc4cf2bcd7aff3c
-	sha256sums = 7dc2e1a7ffe7a7b6357987c7742d67dcc1e7b1294fc7268df77792e9c290ea9d
+	sha256sums = 1bf12b4441655eafcf59b3ca43644aace621e089df5adcfedb50d983c36c4447
+	sha256sums = 5844dd2b2f1cfa7b24968984507a47f41063d1633b6780df7876cab9c4cf11e8
 	sha256sums = d636e7c6e880ab591f24e343165af284c2fccab0729a6a250c8316c04950c92b
 	sha256sums = b60be0c537b7cc2cc8bee83483a48dff92cf55117e9f93ecbfe6944d97064bf9
 	sha256sums = 78640a12205197919dfc224f4d1b4eba62082b3416dd75f5540926a6ac511bce

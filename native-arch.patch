@@ -478,18 +478,9 @@ index 0000000..ccde842
 +    native = f"{DXVK_OVERRIDE_KEYS}=n,b"
 +    environment["WINEDLLOVERRIDES"] = f"{existing};{native}" if existing else native
 diff --git a/bottles/backend/umu/executor.py b/bottles/backend/umu/executor.py
-index ac5264e..af7ac86 100644
 --- a/bottles/backend/umu/executor.py
 +++ b/bottles/backend/umu/executor.py
-@@ -1,6 +1,7 @@
- import os
- import re
- import shlex
-+import shutil
- import signal
- import subprocess
- import sys
-@@ -15,6 +16,13 @@ from uuid import UUID
+@@ -16,6 +16,13 @@
  from bottles.backend.globals import Paths
  from bottles.backend.managers.sandbox import SandboxManager
  from bottles.backend.umu.models import UmuGame
@@ -503,7 +494,7 @@ index ac5264e..af7ac86 100644
  from bottles.backend.umu.processes import prefix_has_process
  from bottles.backend.umu.proton import UmuProtonCatalog
  from bottles.backend.umu.provider import UmuInstallation
-@@ -64,6 +72,13 @@ class UmuWinetricksError(ValueError):
+@@ -69,6 +76,13 @@
  
  
  _WINETRICKS_VERB_PATTERN = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]*(=[a-zA-Z0-9]*)?$")
@@ -515,12 +506,13 @@ index ac5264e..af7ac86 100644
 +)
 +_PROTON_SYNC_MODES = {"proton", "ntsync", "fsync", "esync", "disabled"}
  _SESSION_BUS_PREFIX = "unix:path="
+ _FLATPAK_COMPAT_TOOLS = Path("/app/share/steam/compatibilitytools.d")
  
- 
-@@ -135,6 +150,39 @@ class UmuExecutor:
+@@ -140,6 +154,40 @@
+     @staticmethod
      def _absolute_path(path: Path) -> Path:
          return path.expanduser().resolve(strict=False)
- 
++
 +    @staticmethod
 +    def _configure_sync_environment(game: UmuGame, environment: dict[str, str]):
 +        mode = game.extra.get("sync_backend", "proton")
@@ -554,19 +546,19 @@ index ac5264e..af7ac86 100644
 +            environment["PROTON_NO_FSYNC"] = "1"
 +            environment["PROTON_NO_ESYNC"] = "1"
 +
-     def _sandbox_proton(
+ 
+     def _flatpak_proton(
          self, game: UmuGame, proton: str
-     ) -> tuple[str, tuple[Path, ...]]:
-@@ -251,18 +299,208 @@ class UmuExecutor:
-             if game.working_directory
-             else None
-         )
+@@ -304,13 +352,162 @@
+                         or wrapper_path.is_relative_to("/app")
+                     ):
+                         readable_paths.append(wrapper_path)
 +        argv = (
++            *wrapper,
 +            str(self.installation.path),
 +            str(executable),
-+            *game.arguments,
++            *arguments,
 +        )
-         environment, readable_paths = self._environment(game, prefix_only=False)
 +        backend = game.extra.get("performance_backend", "gamemode")
 +        if backend in ("gamemode", "both"):
 +            gamemoderun = shutil.which("gamemoderun", path=environment.get("PATH"))
@@ -690,7 +682,11 @@ index ac5264e..af7ac86 100644
 +            argv, overlay_reason = wrap_gamescope(
 +                gamescope, argv, environment, mangohud_enabled=mangohud_enabled
 +            )
-+            gamescope_flags = argv[:argv.index("--")][1:] if "--" in argv else gamescope.arguments[1:]
++            gamescope_flags = (
++                argv[:argv.index("--")][1:]
++                if "--" in argv
++                else gamescope.arguments[1:]
++            )
 +            print(
 +                f"Bottles: Gamescope options: {shlex.join(gamescope_flags)}",
 +                file=sys.stderr,
@@ -713,16 +709,20 @@ index ac5264e..af7ac86 100644
 +
          return UmuCommand(
 -            argv=(
+-                *wrapper,
 -                str(self.installation.path),
 -                str(executable),
--                *game.arguments,
+-                *arguments,
 -            ),
 +            argv=argv,
              env=environment,
              cwd=cwd,
-             readable_paths=readable_paths,
-         )
- 
+             readable_paths=tuple(readable_paths),
+@@ -331,6 +528,52 @@
+         if candidate == Path(candidate.anchor) or not candidate.is_file():
+             return None
+         return candidate
++
 +    @staticmethod
 +    def _set_system76_foreground(game: UmuGame, pid: int) -> None:
 +        backend = game.extra.get("performance_backend", "gamemode")
@@ -768,10 +768,10 @@ index ac5264e..af7ac86 100644
 +                file=sys.stderr,
 +            )
 +
+ 
      def prepare_prefix(self, game: UmuGame) -> UmuCommand:
          environment, readable_paths = self._environment(game, prefix_only=True)
-         return UmuCommand(
-@@ -411,6 +649,7 @@ class UmuExecutor:
+@@ -480,6 +723,7 @@
              )
              tracked = _TrackedProcess(process=process, pgid=process.pid)
              self._processes[game.id] = tracked

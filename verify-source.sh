@@ -87,7 +87,7 @@ if grep -Fq '.library-entry-launch-label {' "${library_style}"; then
   exit 1
 fi
 
-# Bottles 67.4 adds a third UMU action.  It must not live in the bottom
+# Bottles adds a third UMU action.  It must not live in the bottom
 # title/action row, where it steals width and causes GTK to ellipsize the
 # already-shortened title a second time.  It also must not be placed inside a
 # full-card details overlay, because that intercepts hover/clicks and prevents

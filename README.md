@@ -235,7 +235,7 @@ The dependency-free regression suite runs from `verify-source.sh` during
 `makepkg` preparation. For a manually patched upstream checkout:
 
 ```bash
-./test.sh /path/to/patched/Bottles-67.4
+./test.sh /path/to/patched/Bottles-67.12
 ```
 
 ### Per-game Gamescope
@@ -302,7 +302,7 @@ not a frame-pacing fix.
 The dependency-free regression suite covers Gamescope options, malformed
 metadata, legacy/off behaviour, missing dependencies, Wayland-only hosts,
 overlay and GameMode composition, prefix operations, metadata persistence, and
-an executable command-chain fixture. Run `./test.sh /path/to/patched/Bottles-67.4`.
+an executable command-chain fixture. Run `./test.sh /path/to/patched/Bottles-67.12`.
 
 #### Tested WineD3D example
 

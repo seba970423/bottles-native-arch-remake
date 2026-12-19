@@ -2,8 +2,8 @@
 
 pkgname=bottles-native-arch
 _pkgname=Bottles
-pkgver=67.4
-pkgrel=18
+pkgver=67.12
+pkgrel=1
 epoch=2
 pkgdesc='Latest upstream Bottles, packaged natively for Arch Linux'
 arch=(any)
@@ -69,8 +69,8 @@ source=(
   system76-pipewire-workaround.sh
 )
 sha256sums=(
-  'eb417e37851921565664c9dbe2713f94e643f0963d3c6c89afc4cf2bcd7aff3c'
-  '7dc2e1a7ffe7a7b6357987c7742d67dcc1e7b1294fc7268df77792e9c290ea9d'
+  '1bf12b4441655eafcf59b3ca43644aace621e089df5adcfedb50d983c36c4447'
+  '5844dd2b2f1cfa7b24968984507a47f41063d1633b6780df7876cab9c4cf11e8'
   'd636e7c6e880ab591f24e343165af284c2fccab0729a6a250c8316c04950c92b'
   'b60be0c537b7cc2cc8bee83483a48dff92cf55117e9f93ecbfe6944d97064bf9'
   '78640a12205197919dfc224f4d1b4eba62082b3416dd75f5540926a6ac511bce'
